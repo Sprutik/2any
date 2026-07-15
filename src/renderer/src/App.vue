@@ -342,7 +342,12 @@ function prettySize(bytes: number): string {
       </div>
     </header>
     <p class="subtitle">
-      Convert video, audio, images and documents — drop files, pick formats per section.
+      Convert video, audio, images and documents — drop files and pick formats.
+    </p>
+    <!-- ratio measured 2026-07: 8s 1280x720@30 H.264 transcode, native FFmpeg 6.1
+         (489 ms) vs the bundled @ffmpeg/core wasm (7 872 ms) on the same machine -->
+    <p v-if="converter?.runtime === 'web'" class="perf-note">
+      ⚡ Video converts <strong>~16× faster</strong> in the desktop app.
     </p>
 
     <label
@@ -969,6 +974,20 @@ function prettySize(bytes: number): string {
   font-size: 14px;
 }
 
+.perf-note {
+  font-size: 13px;
+  color: var(--muted);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+
+.perf-note strong {
+  color: var(--text);
+}
+
 .dropzone {
   display: flex;
   flex-direction: column;
@@ -1179,6 +1198,26 @@ function prettySize(bytes: number): string {
 .advanced {
   border-top: 1px solid var(--border);
   padding-top: 10px;
+  /* lets height animate to/from `auto` (Chromium 129+; degrades to instant toggle) */
+  interpolate-size: allow-keywords;
+}
+
+.advanced::details-content {
+  height: 0;
+  opacity: 0;
+  transform: translateY(-6px);
+  overflow: clip;
+  transition:
+    height 0.3s ease,
+    opacity 0.25s ease,
+    transform 0.3s ease,
+    content-visibility 0.3s allow-discrete;
+}
+
+.advanced[open]::details-content {
+  height: auto;
+  opacity: 1;
+  transform: translateY(0);
 }
 
 .advanced summary {
