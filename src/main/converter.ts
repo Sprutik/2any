@@ -14,6 +14,8 @@ export interface ConvertRequest {
   inputPath?: string
   inputBytes?: Uint8Array
   inputExt?: string
+  /** Pre-rendered watermark PNG; staged to a temp file replacing the __WM__ token in args. */
+  watermarkBytes?: Uint8Array
   outputDir: string
   baseName: string
   ext: string
@@ -89,29 +91,53 @@ export function registerConverterIpc(): void {
     }
   )
 
+  // documents are generated in the renderer (no FFmpeg) — just persist the bytes
+  ipcMain.handle(
+    'converter:save-bytes',
+    async (
+      _event,
+      req: { outputDir: string; baseName: string; ext: string; bytes: Uint8Array }
+    ): Promise<string> => {
+      const outputPath = uniquePath(req.outputDir, req.baseName, req.ext)
+      await writeFile(outputPath, Buffer.from(req.bytes))
+      return outputPath
+    }
+  )
+
   ipcMain.handle('converter:convert', async (event, req: ConvertRequest): Promise<ConvertResult> => {
     const win = BrowserWindow.fromWebContents(event.sender)
     const outputPath = uniquePath(req.outputDir, req.baseName, req.ext)
 
-    let inputPath = req.inputPath
-    let tempInput: string | null = null
-    if (!inputPath && req.inputBytes) {
-      tempInput = join(
+    const tempFiles: string[] = []
+    const stageTemp = async (bytes: Uint8Array, ext: string): Promise<string> => {
+      const path = join(
         tmpdir(),
-        `2any-${Date.now()}-${Math.random().toString(36).slice(2)}.${req.inputExt ?? 'bin'}`
+        `2any-${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`
       )
-      await writeFile(tempInput, Buffer.from(req.inputBytes))
-      inputPath = tempInput
+      await writeFile(path, Buffer.from(bytes))
+      tempFiles.push(path)
+      return path
+    }
+
+    let inputPath = req.inputPath
+    if (!inputPath && req.inputBytes) {
+      inputPath = await stageTemp(req.inputBytes, req.inputExt ?? 'bin')
     }
     if (!inputPath) return { ok: false, log: 'No input provided', outputPath }
 
+    let args = req.args
+    if (req.watermarkBytes) {
+      const wmPath = await stageTemp(req.watermarkBytes, 'png')
+      args = args.map((arg) => (arg === '__WM__' ? wmPath : arg))
+    }
+
     try {
-      const result = await runFFmpeg(inputPath, outputPath, req.args, (percent) => {
+      const result = await runFFmpeg(inputPath, outputPath, args, (percent) => {
         if (win && !win.isDestroyed()) win.webContents.send('converter:progress', percent)
       })
       return { ...result, outputPath }
     } finally {
-      if (tempInput) unlink(tempInput).catch(() => {})
+      for (const temp of tempFiles) unlink(temp).catch(() => {})
     }
   })
 }

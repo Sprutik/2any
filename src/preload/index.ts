@@ -12,12 +12,20 @@ const api = {
     inputPath?: string
     inputBytes?: Uint8Array
     inputExt?: string
+    watermarkBytes?: Uint8Array
     outputDir: string
     baseName: string
     ext: string
     args: string[]
   }): Promise<{ ok: boolean; log: string; outputPath: string }> =>
     ipcRenderer.invoke('converter:convert', req),
+
+  saveBytes: (req: {
+    outputDir: string
+    baseName: string
+    ext: string
+    bytes: Uint8Array
+  }): Promise<string> => ipcRenderer.invoke('converter:save-bytes', req),
 
   onProgress: (callback: (percent: number) => void): (() => void) => {
     const listener = (_event: IpcRendererEvent, percent: number): void => callback(percent)

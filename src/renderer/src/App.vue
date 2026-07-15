@@ -33,9 +33,39 @@ interface Section {
 const CATEGORY_LABELS: Record<Category, string> = {
   video: 'Video',
   audio: 'Audio',
-  image: 'Image'
+  image: 'Image',
+  document: 'Document'
 }
-const CATEGORY_ORDER: Category[] = ['video', 'audio', 'image']
+const CATEGORY_ORDER: Category[] = ['video', 'audio', 'image', 'document']
+
+/** Shown on the web build only; override per deployment via VITE_DOWNLOAD_URL. */
+const DESKTOP_DOWNLOAD_URL: string =
+  import.meta.env.VITE_DOWNLOAD_URL ?? 'https://example.com/2any/download'
+
+type Theme = 'dark' | 'light'
+const THEME_KEY = '2any:theme'
+
+function initialTheme(): Theme {
+  const stored = localStorage.getItem(THEME_KEY)
+  if (stored === 'dark' || stored === 'light') return stored
+  // no explicit choice yet — follow the OS preference
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+}
+
+const theme = ref<Theme>(initialTheme())
+
+watch(
+  theme,
+  (value) => {
+    document.documentElement.dataset.theme = value
+    localStorage.setItem(THEME_KEY, value)
+  },
+  { immediate: true }
+)
+
+function toggleTheme(): void {
+  theme.value = theme.value === 'dark' ? 'light' : 'dark'
+}
 
 const converter = ref<ConverterService | null>(null)
 const entries = ref<Entry[]>([])
@@ -47,7 +77,24 @@ onMounted(async () => {
   converter.value = await getConverter()
 })
 
-const busy = computed(() => entries.value.some((e) => e.status === 'converting'))
+/** Combine all files of the Document section into one output. */
+const combineDocs = ref(false)
+const combined = reactive<{
+  status: 'idle' | 'working' | 'done' | 'error'
+  result: ConvertOutcome | null
+  error: string
+}>({ status: 'idle', result: null, error: '' })
+
+function resetCombined(): void {
+  if (combined.result?.kind === 'download') URL.revokeObjectURL(combined.result.url)
+  combined.status = 'idle'
+  combined.result = null
+  combined.error = ''
+}
+
+const busy = computed(
+  () => entries.value.some((e) => e.status === 'converting') || combined.status === 'working'
+)
 
 const sections = computed<Section[]>(() => {
   if (!converter.value) return []
@@ -64,19 +111,26 @@ const sections = computed<Section[]>(() => {
   }).filter((s) => s.entries.length > 0)
 })
 
-const sectionTargets = reactive<Record<Category, string>>({ video: '', audio: '', image: '' })
+const sectionTargets = reactive<Record<Category, string>>({
+  video: '',
+  audio: '',
+  image: '',
+  document: ''
+})
 
 const sectionOptions = reactive<Record<Category, ConvertOptions>>({
   video: { ...DEFAULT_OPTIONS },
   audio: { ...DEFAULT_OPTIONS },
-  image: { ...DEFAULT_OPTIONS }
+  image: { ...DEFAULT_OPTIONS },
+  document: { ...DEFAULT_OPTIONS }
 })
 
 /** Advanced settings only apply while the panel is open — collapsed = defaults. */
 const advancedOpen = reactive<Record<Category, boolean>>({
   video: false,
   audio: false,
-  image: false
+  image: false,
+  document: false
 })
 
 function resetOptions(category: Category): void {
@@ -86,6 +140,12 @@ function resetOptions(category: Category): void {
 /** Advanced controls follow the *target* category (video section → .mp3 shows audio options). */
 function targetCategory(section: Section): Category {
   return formatByExt(sectionTargets[section.category])?.category ?? section.category
+}
+
+/** Watermarking works for video/image targets (FFmpeg overlay) and PDF (pdfmake). */
+function canWatermark(section: Section): boolean {
+  const tc = targetCategory(section)
+  return tc === 'video' || tc === 'image' || sectionTargets[section.category] === 'pdf'
 }
 
 // ffmpeg.wasm core has no x265; hide what the runtime can't encode
@@ -120,7 +180,7 @@ function addFiles(list: FileList | null | undefined): void {
   if (!list) return
   const rejected: string[] = []
   for (const file of Array.from(list)) {
-    const format = detectFormat(file.name)
+    const format = detectFormat(file.name, file.type)
     if (!format) {
       rejected.push(file.name)
       continue
@@ -161,6 +221,7 @@ function clearAll(): void {
   }
   entries.value = []
   unsupported.value = []
+  resetCombined()
 }
 
 const lastDirKey = (category: Category): string => `2any:last-output-dir:${category}`
@@ -179,6 +240,29 @@ async function convertSection(section: Section): Promise<void> {
     outputDir = dir
   }
 
+  const effectiveOptions = advancedOpen[section.category]
+    ? { ...sectionOptions[section.category] }
+    : { ...DEFAULT_OPTIONS }
+
+  // merge mode: all document files become one output file
+  if (section.category === 'document' && combineDocs.value && section.entries.length > 1) {
+    resetCombined()
+    combined.status = 'working'
+    try {
+      combined.result = await svc.combineDocuments(
+        section.entries.map((e) => e.file),
+        targetExt,
+        outputDir,
+        effectiveOptions
+      )
+      combined.status = 'done'
+    } catch (err) {
+      combined.error = err instanceof Error ? err.message : String(err)
+      combined.status = 'error'
+    }
+    return
+  }
+
   for (const entry of section.entries) {
     if (entry.result?.kind === 'download') URL.revokeObjectURL(entry.result.url)
     entry.status = 'converting'
@@ -193,9 +277,7 @@ async function convertSection(section: Section): Promise<void> {
           entry.progress = percent
         },
         outputDir,
-        advancedOpen[section.category]
-          ? { ...sectionOptions[section.category] }
-          : { ...DEFAULT_OPTIONS }
+        effectiveOptions
       )
       entry.status = 'done'
     } catch (err) {
@@ -214,10 +296,54 @@ function prettySize(bytes: number): string {
 <template>
   <main class="card">
     <header class="header">
-      <h1>2<span class="grad">any</span></h1>
-      <span v-if="converter" class="runtime">{{ converter.runtimeLabel }}</span>
+      <h1 class="logo">
+        <svg class="logo-arrow" viewBox="0 0 64 8" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient
+              id="logo-grad"
+              x1="0"
+              y1="0"
+              x2="64"
+              y2="0"
+              gradientUnits="userSpaceOnUse"
+            >
+              <stop offset="0" stop-color="var(--accent)" />
+              <stop offset="1" stop-color="var(--accent-2)" />
+            </linearGradient>
+          </defs>
+          <path d="M2 4h54" stroke="url(#logo-grad)" stroke-width="2.5" stroke-linecap="round" />
+          <path
+            d="M52 1.2 57.5 4 52 6.8"
+            stroke="url(#logo-grad)"
+            stroke-width="2.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <span class="logo-word">2any</span>
+      </h1>
+      <div class="header-actions">
+        <a
+          v-if="converter?.runtime === 'web'"
+          class="download-app"
+          :href="DESKTOP_DOWNLOAD_URL"
+          target="_blank"
+          rel="noreferrer"
+        >
+          ⬇ Get the desktop app
+        </a>
+        <button
+          class="theme-toggle"
+          :title="theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
+          @click="toggleTheme"
+        >
+          {{ theme === 'dark' ? '☀️' : '🌙' }}
+        </button>
+      </div>
     </header>
-    <p class="subtitle">Convert video, audio and images — drop files, pick formats per section.</p>
+    <p class="subtitle">
+      Convert video, audio, images and documents — drop files, pick formats per section.
+    </p>
 
     <label
       class="dropzone"
@@ -246,6 +372,13 @@ function prettySize(bytes: number): string {
           {{ section.label }} <span class="count">{{ section.entries.length }}</span>
         </h2>
         <div class="section-controls">
+          <label
+            v-if="section.category === 'document' && section.entries.length > 1"
+            class="opt-check combine-check"
+          >
+            <input v-model="combineDocs" type="checkbox" />
+            <span>Combine into one</span>
+          </label>
           <select v-model="sectionTargets[section.category]" class="target-select">
             <optgroup v-for="group in section.groups" :key="group.label" :label="group.label">
               <option v-for="format in group.formats" :key="format.ext" :value="format.ext">
@@ -299,6 +432,31 @@ function prettySize(bytes: number): string {
           </button>
         </li>
       </ul>
+
+      <div
+        v-if="section.category === 'document' && combineDocs && combined.status !== 'idle'"
+        class="combined-row"
+      >
+        <span v-if="combined.status === 'working'" class="muted">Combining files…</span>
+        <span
+          v-else-if="combined.status === 'done' && combined.result?.kind === 'saved'"
+          class="success"
+          :title="combined.result.path"
+        >
+          ✔ Combined → {{ combined.result.path }}
+        </span>
+        <a
+          v-else-if="combined.status === 'done' && combined.result?.kind === 'download'"
+          class="download-link"
+          :href="combined.result.url"
+          :download="combined.result.filename"
+        >
+          ⬇ {{ combined.result.filename }}
+        </a>
+        <span v-else-if="combined.status === 'error'" class="error" :title="combined.error">
+          ✘ {{ combined.error }}
+        </span>
+      </div>
 
       <details
         class="advanced"
@@ -429,7 +587,7 @@ function prettySize(bytes: number): string {
           </template>
 
           <!-- image target options -->
-          <template v-else>
+          <template v-else-if="targetCategory(section) === 'image'">
             <label
               v-if="
                 sectionTargets[section.category] === 'gif' && section.category === 'video'
@@ -629,6 +787,83 @@ function prettySize(bytes: number): string {
             </label>
           </template>
 
+          <!-- document target options -->
+          <template v-else>
+            <label v-if="sectionTargets[section.category] === 'pdf'" class="opt">
+              <span>Page size</span>
+              <select v-model="sectionOptions[section.category].pageSize">
+                <option value="a4">A4</option>
+                <option value="letter">Letter</option>
+              </select>
+            </label>
+            <label v-if="['pdf', 'docx'].includes(sectionTargets[section.category])" class="opt">
+              <span>Font size · {{ sectionOptions[section.category].fontSize }}pt</span>
+              <input
+                v-model.number="sectionOptions[section.category].fontSize"
+                type="range"
+                min="8"
+                max="24"
+                step="1"
+              />
+            </label>
+            <p
+              v-if="!['pdf', 'docx'].includes(sectionTargets[section.category])"
+              class="muted opt-note"
+            >
+              No extra options for this format.
+            </p>
+          </template>
+
+          <!-- watermark: video/image targets via FFmpeg overlay, PDF via pdfmake -->
+          <template v-if="canWatermark(section)">
+            <label class="opt">
+              <span>Watermark text</span>
+              <input
+                v-model="sectionOptions[section.category].watermarkText"
+                type="text"
+                placeholder="none"
+              />
+            </label>
+            <template v-if="sectionOptions[section.category].watermarkText.trim()">
+              <label v-if="targetCategory(section) !== 'document'" class="opt">
+                <span>Watermark position</span>
+                <select v-model="sectionOptions[section.category].watermarkPosition">
+                  <option value="bottom-right">Bottom right</option>
+                  <option value="bottom-left">Bottom left</option>
+                  <option value="top-right">Top right</option>
+                  <option value="top-left">Top left</option>
+                  <option value="center">Center</option>
+                </select>
+              </label>
+              <label v-if="targetCategory(section) !== 'document'" class="opt">
+                <span>Watermark size · {{ sectionOptions[section.category].watermarkSize }}px</span>
+                <input
+                  v-model.number="sectionOptions[section.category].watermarkSize"
+                  type="range"
+                  min="12"
+                  max="96"
+                  step="4"
+                />
+              </label>
+              <label v-if="targetCategory(section) !== 'document'" class="opt">
+                <span>Watermark color</span>
+                <input v-model="sectionOptions[section.category].watermarkColor" type="color" />
+              </label>
+              <label class="opt">
+                <span>
+                  Watermark opacity · {{ sectionOptions[section.category].watermarkOpacity }}%
+                </span>
+                <input
+                  v-model.number="sectionOptions[section.category].watermarkOpacity"
+                  type="range"
+                  min="10"
+                  max="100"
+                  step="5"
+                />
+              </label>
+            </template>
+          </template>
+
           <button class="reset-btn" @click="resetOptions(section.category)">
             Reset to defaults
           </button>
@@ -648,33 +883,85 @@ function prettySize(bytes: number): string {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 20px 60px var(--shadow);
 }
 
 .header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
 }
 
-h1 {
-  font-size: 28px;
-  letter-spacing: -0.5px;
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
-.grad {
-  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+.theme-toggle {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 14px;
+  line-height: 1;
+  padding: 6px 9px;
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+
+.theme-toggle:hover {
+  border-color: var(--accent);
+}
+
+.logo {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  cursor: default;
+}
+
+.logo-word {
+  font-size: 28px;
+  font-weight: 900;
+  letter-spacing: -1px;
+  line-height: 1.2;
+  margin-top: -4px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--accent));
+  background-size: 200% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+  transition: background-position 0.6s ease;
 }
 
-.runtime {
+.logo:hover .logo-word {
+  background-position: 100% 0;
+}
+
+.logo-arrow {
+  width: 64px;
+  height: 8px;
+  transition: transform 0.3s ease;
+}
+
+.logo:hover .logo-arrow {
+  transform: translateX(6px);
+}
+
+.download-app {
   font-size: 12px;
-  color: var(--muted);
+  font-weight: 600;
+  color: var(--accent);
   border: 1px solid var(--border);
   border-radius: 999px;
-  padding: 4px 10px;
+  padding: 4px 12px;
+  text-decoration: none;
+  transition: border-color 0.15s;
+}
+
+.download-app:hover {
+  border-color: var(--accent);
 }
 
 .subtitle {
@@ -941,6 +1228,28 @@ h1 {
   margin-top: 7px;
 }
 
+.opt input[type='text'] {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  font-size: 13px;
+}
+
+.combine-check {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.combined-row {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
 .opt input[type='color'] {
   background: var(--panel-2);
   border: 1px solid var(--border);
@@ -961,6 +1270,10 @@ h1 {
 
 .opt-check input {
   accent-color: var(--accent);
+}
+
+.opt-note {
+  align-self: center;
 }
 
 .reset-btn {

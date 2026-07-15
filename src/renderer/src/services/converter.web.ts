@@ -35,7 +35,13 @@ const WRITABLE = new Set([
   'webp',
   'gif',
   'bmp',
-  'tiff'
+  'tiff',
+  // documents are converted in pure JS (lib/documents.ts), available in every runtime
+  'pdf',
+  'docx',
+  'txt',
+  'md',
+  'html'
 ])
 
 let instance: FFmpeg | null = null
@@ -49,7 +55,6 @@ async function getFFmpeg(): Promise<FFmpeg> {
 
 export class WebConverter implements ConverterService {
   readonly runtime = 'web' as const
-  readonly runtimeLabel = 'Web · ffmpeg.wasm'
   readonly needsOutputDir = false
 
   writableExts(): Set<string> {
@@ -67,9 +72,23 @@ export class WebConverter implements ConverterService {
     _outputDir?: string,
     options?: ConvertOptions
   ): Promise<ConvertOutcome> {
-    const source = detectFormat(file.name)
+    const source = detectFormat(file.name, file.type)
     const target = formatByExt(targetExt)
     if (!source || !target) throw new Error(`Unsupported conversion to .${targetExt}`)
+
+    // documents bypass FFmpeg entirely — pure JS pipeline, result is a download
+    if (source.category === 'document') {
+      const { convertDocument } = await import('../lib/documents')
+      const bytes = await convertDocument(file, source, target, options)
+      onProgress(100)
+      // copy into a fresh ArrayBuffer-backed view (BlobPart rejects ArrayBufferLike)
+      const blob = new Blob([new Uint8Array(bytes)], { type: mimeFor(targetExt) })
+      return {
+        kind: 'download',
+        url: URL.createObjectURL(blob),
+        filename: `${file.name.replace(/\.[^.]+$/, '')}.${targetExt}`
+      }
+    }
 
     const ffmpeg = await getFFmpeg()
     // SVG is rasterized in the renderer; FFmpeg then sees a plain PNG
@@ -78,6 +97,11 @@ export class WebConverter implements ConverterService {
     const inputName = `input.${effectiveSource.ext}`
     const outputName = `output.${targetExt}`
     const base = file.name.replace(/\.[^.]+$/, '')
+
+    const wantsWatermark =
+      Boolean(options?.watermarkText.trim()) &&
+      (target.category === 'video' || target.category === 'image')
+    const watermarkName = wantsWatermark ? 'wm.png' : null
 
     const handleProgress = ({ progress }: { progress: number }): void => {
       onProgress(Math.max(0, Math.min(100, Math.round(progress * 100))))
@@ -88,10 +112,20 @@ export class WebConverter implements ConverterService {
         ? await rasterizeSvgToPng(file, options?.width ?? null, options?.height ?? null)
         : await fetchFile(file)
       await ffmpeg.writeFile(inputName, inputData)
+      if (watermarkName) {
+        const { renderTextWatermark } = await import('../lib/watermark')
+        const wmBytes = await renderTextWatermark(
+          options!.watermarkText.trim(),
+          options!.watermarkSize,
+          options!.watermarkColor,
+          options!.watermarkOpacity
+        )
+        await ffmpeg.writeFile(watermarkName, wmBytes)
+      }
       const code = await ffmpeg.exec([
         '-i',
         inputName,
-        ...buildArgs(effectiveSource, target, options),
+        ...buildArgs(effectiveSource, target, options, watermarkName),
         outputName
       ])
       if (code !== 0) throw new Error(`FFmpeg exited with code ${code}`)
@@ -102,9 +136,23 @@ export class WebConverter implements ConverterService {
       return { kind: 'download', url: URL.createObjectURL(blob), filename: `${base}.${targetExt}` }
     } finally {
       ffmpeg.off('progress', handleProgress)
-      for (const name of [inputName, outputName]) {
+      for (const name of [inputName, outputName, ...(watermarkName ? [watermarkName] : [])]) {
         ffmpeg.deleteFile(name).catch(() => {})
       }
     }
+  }
+
+  async combineDocuments(
+    files: File[],
+    targetExt: string,
+    _outputDir?: string,
+    options?: ConvertOptions
+  ): Promise<ConvertOutcome> {
+    const target = formatByExt(targetExt)
+    if (!target) throw new Error(`Unsupported target .${targetExt}`)
+    const docs = await import('../lib/documents')
+    const bytes = await docs.combineDocuments(files, target, options)
+    const blob = new Blob([new Uint8Array(bytes)], { type: mimeFor(targetExt) })
+    return { kind: 'download', url: URL.createObjectURL(blob), filename: `combined.${targetExt}` }
   }
 }

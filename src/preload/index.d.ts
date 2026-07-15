@@ -7,11 +7,18 @@ export interface ConverterApi {
     inputPath?: string
     inputBytes?: Uint8Array
     inputExt?: string
+    watermarkBytes?: Uint8Array
     outputDir: string
     baseName: string
     ext: string
     args: string[]
   }): Promise<{ ok: boolean; log: string; outputPath: string }>
+  saveBytes(req: {
+    outputDir: string
+    baseName: string
+    ext: string
+    bytes: Uint8Array
+  }): Promise<string>
   onProgress(callback: (percent: number) => void): () => void
 }
 

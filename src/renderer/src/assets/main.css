@@ -6,16 +6,36 @@
 }
 
 :root {
+  --accent: #ec4899;
+  --accent-2: #a855f7;
+  /* dark theme (default) */
+  color-scheme: dark;
   --bg: #10131a;
   --panel: #1a1f2b;
   --panel-2: #222939;
   --border: #303a4f;
   --text: #e8ecf4;
   --muted: #93a0b4;
-  --accent: #5b8cff;
-  --accent-2: #7c5bff;
   --ok: #3ecf8e;
   --err: #ff6b6b;
+  --glow-1: rgba(236, 72, 153, 0.15);
+  --glow-2: rgba(168, 85, 247, 0.12);
+  --shadow: rgba(0, 0, 0, 0.4);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f5f6fa;
+  --panel: #ffffff;
+  --panel-2: #f0f2f7;
+  --border: #d9dfea;
+  --text: #1c2434;
+  --muted: #5d6b82;
+  --ok: #0e9f6e;
+  --err: #d64545;
+  --glow-1: rgba(236, 72, 153, 0.1);
+  --glow-2: rgba(168, 85, 247, 0.08);
+  --shadow: rgba(30, 40, 70, 0.12);
 }
 
 html,
@@ -31,8 +51,8 @@ body {
     Roboto,
     sans-serif;
   background:
-    radial-gradient(1000px 500px at 80% -10%, rgba(124, 91, 255, 0.15), transparent),
-    radial-gradient(800px 400px at 10% 110%, rgba(91, 140, 255, 0.12), transparent),
+    radial-gradient(1000px 500px at 80% -10%, var(--glow-1), transparent),
+    radial-gradient(800px 400px at 10% 110%, var(--glow-2), transparent),
     var(--bg);
   color: var(--text);
   -webkit-font-smoothing: antialiased;

@@ -8,7 +8,6 @@ export type ConvertOutcome =
 
 export interface ConverterService {
   readonly runtime: 'electron' | 'web'
-  readonly runtimeLabel: string
   /** True when the runtime writes to disk and needs a folder chosen before a batch. */
   readonly needsOutputDir: boolean
   /** Extensions this runtime can encode to. */
@@ -19,6 +18,13 @@ export interface ConverterService {
     file: File,
     targetExt: string,
     onProgress: ProgressFn,
+    outputDir?: string,
+    options?: ConvertOptions
+  ): Promise<ConvertOutcome>
+  /** Merge several document files into a single output of the target format. */
+  combineDocuments(
+    files: File[],
+    targetExt: string,
     outputDir?: string,
     options?: ConvertOptions
   ): Promise<ConvertOutcome>

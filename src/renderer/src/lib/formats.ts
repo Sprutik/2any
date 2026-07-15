@@ -1,4 +1,4 @@
-export type Category = 'video' | 'audio' | 'image'
+export type Category = 'video' | 'audio' | 'image' | 'document'
 
 export interface FormatDef {
   ext: string
@@ -39,7 +39,15 @@ export const FORMATS: FormatDef[] = [
   { ext: 'gif', label: 'GIF (animated)', category: 'image' },
   { ext: 'bmp', label: 'BMP', category: 'image' },
   { ext: 'tiff', label: 'TIFF', category: 'image' },
-  { ext: 'avif', label: 'AVIF', category: 'image' }
+  { ext: 'avif', label: 'AVIF', category: 'image' },
+  // documents (converted by lib/documents.ts, not FFmpeg)
+  { ext: 'pdf', label: 'PDF', category: 'document' },
+  { ext: 'docx', label: 'Word (DOCX)', category: 'document' },
+  { ext: 'xlsx', label: 'Excel (XLSX)', category: 'document' },
+  { ext: 'csv', label: 'CSV', category: 'document' },
+  { ext: 'txt', label: 'Plain text', category: 'document' },
+  { ext: 'md', label: 'Markdown', category: 'document' },
+  { ext: 'html', label: 'HTML', category: 'document' }
 ]
 
 /** Extensions readable as input but not offered as output targets. */
@@ -50,8 +58,51 @@ const INPUT_ALIASES: Record<string, string> = {
   mts: 'ts',
   mpeg: 'mpg',
   oga: 'ogg',
-  aif: 'aiff'
+  aif: 'aiff',
+  htm: 'html',
+  xhtml: 'html',
+  markdown: 'md',
+  text: 'txt'
 }
+
+/**
+ * Plain-text extensions accepted as document inputs (read as raw text).
+ * `.ts` is deliberately absent — it collides with MPEG-TS video.
+ */
+const TEXT_INPUTS = [
+  'tsv',
+  'json',
+  'xml',
+  'yaml',
+  'yml',
+  'toml',
+  'ini',
+  'cfg',
+  'conf',
+  'log',
+  'css',
+  'scss',
+  'js',
+  'mjs',
+  'cjs',
+  'jsx',
+  'tsx',
+  'py',
+  'rb',
+  'php',
+  'java',
+  'c',
+  'cpp',
+  'h',
+  'hpp',
+  'cs',
+  'go',
+  'rs',
+  'sh',
+  'bat',
+  'ps1',
+  'sql'
+]
 
 /** Read-only inputs FFmpeg can decode but not encode — mapped to a category so targets still populate. */
 const READ_ONLY_INPUTS: Record<string, Category> = {
@@ -62,7 +113,10 @@ const READ_ONLY_INPUTS: Record<string, Category> = {
   heic: 'image',
   psd: 'image',
   // decoded by rasterizing via canvas in the renderer, not by FFmpeg (see lib/rasterize.ts)
-  svg: 'image'
+  svg: 'image',
+  // slide text extracted via jszip (see lib/documents.ts); generating pptx is unsupported
+  pptx: 'document',
+  ...Object.fromEntries(TEXT_INPUTS.map((ext) => [ext, 'document' as Category]))
 }
 
 const byExt = new Map(FORMATS.map((f) => [f.ext, f]))
@@ -72,13 +126,21 @@ export function formatByExt(ext: string): FormatDef | null {
   return byExt.get(INPUT_ALIASES[key] ?? key) ?? null
 }
 
-export function detectFormat(filename: string): FormatDef | null {
+export function detectFormat(filename: string, mime?: string): FormatDef | null {
   const ext = filename.split('.').pop()?.toLowerCase() ?? ''
-  if (!ext || ext === filename.toLowerCase()) return null
-  const known = formatByExt(ext)
-  if (known) return known
-  const readOnly = READ_ONLY_INPUTS[ext]
-  return readOnly ? { ext, label: ext.toUpperCase(), category: readOnly } : null
+  const hasExt = Boolean(ext) && ext !== filename.toLowerCase()
+  if (hasExt) {
+    const known = formatByExt(ext)
+    if (known) return known
+    const readOnly = READ_ONLY_INPUTS[ext]
+    if (readOnly) return { ext, label: ext.toUpperCase(), category: readOnly }
+  }
+  // catch-all for any other text file the browser recognizes as text/*
+  if (mime?.startsWith('text/')) {
+    const label = hasExt ? ext.toUpperCase() : 'TXT'
+    return { ext: hasExt ? ext : 'txt', label, category: 'document' }
+  }
+  return null
 }
 
 /**
@@ -129,7 +191,27 @@ export interface ConvertOptions {
   sharpen: boolean
   vignette: boolean
   stripMetadata: boolean
+  // document target
+  pageSize: 'a4' | 'letter' // pdf only
+  fontSize: number // pt, pdf/docx generation
+  // watermark (video/image targets via overlay; pdf via pdfmake)
+  watermarkText: string // empty = off
+  watermarkPosition: WatermarkPosition
+  watermarkSize: number // px
+  watermarkColor: string // hex
+  watermarkOpacity: number // 10-100 percent
 }
+
+export type WatermarkPosition = keyof typeof WATERMARK_POS
+
+/** overlay filter coordinates, 16px inset */
+const WATERMARK_POS = {
+  'top-left': '16:16',
+  'top-right': 'W-w-16:16',
+  'bottom-left': '16:H-h-16',
+  'bottom-right': 'W-w-16:H-h-16',
+  center: '(W-w)/2:(H-h)/2'
+} as const
 
 export const DEFAULT_OPTIONS: ConvertOptions = {
   videoCodec: 'auto',
@@ -160,7 +242,14 @@ export const DEFAULT_OPTIONS: ConvertOptions = {
   blur: 0,
   sharpen: false,
   vignette: false,
-  stripMetadata: false
+  stripMetadata: false,
+  pageSize: 'a4',
+  fontSize: 12,
+  watermarkText: '',
+  watermarkPosition: 'bottom-right',
+  watermarkSize: 32,
+  watermarkColor: '#ffffff',
+  watermarkOpacity: 50
 }
 
 /** Audio targets where -b:a makes sense (lossless ones ignore/reject it). */
@@ -190,13 +279,20 @@ function scaleExpr(width: number | null, height: number | null): string | null {
 export function buildArgs(
   source: FormatDef,
   target: FormatDef,
-  opts: ConvertOptions = DEFAULT_OPTIONS
+  opts: ConvertOptions = DEFAULT_OPTIONS,
+  /** Path/name of a pre-rendered watermark PNG passed to FFmpeg as a second input. */
+  watermarkInput?: string | null
 ): string[] {
   const args: string[] = []
+  const filters: string[] = []
 
   if (target.category === 'video') {
     if (opts.videoCodec !== 'auto') {
       args.push('-c:v', VIDEO_CODECS[opts.videoCodec])
+    } else if (target.ext === '3gp') {
+      // 3GP defaults to H.263+AMR, which rejects arbitrary frame sizes and
+      // needs encoders most builds lack — modern 3GP takes H.264+AAC fine
+      args.push('-c:v', 'libx264', '-c:a', 'aac')
     }
     if (opts.quality !== 'auto') {
       if (opts.videoCodec === 'vp9') {
@@ -212,17 +308,20 @@ export function buildArgs(
       args.push('-preset', opts.speed)
     }
     if (opts.resolution !== 'original') {
-      args.push('-vf', `scale=-2:${opts.resolution}`)
+      filters.push(`scale=-2:${opts.resolution}`)
     }
     if (opts.fps !== 'original') {
       args.push('-r', opts.fps)
+    } else if (target.ext === 'mpg') {
+      // MPEG-1/2 only accepts standard frame rates; resample odd sources
+      args.push('-r', '25')
     }
     if (opts.mute) {
       args.push('-an')
     } else if (opts.audioBitrate !== 'auto') {
       args.push('-b:a', `${opts.audioBitrate}k`)
     }
-    return args
+    return finishVisualArgs(args, filters, opts, watermarkInput)
   }
 
   if (target.category === 'audio') {
@@ -236,8 +335,7 @@ export function buildArgs(
     return args
   }
 
-  // image targets — all visual adjustments share one -vf chain (a later -vf replaces an earlier one)
-  const filters: string[] = []
+  // image targets — all visual adjustments share one filter chain
   if (target.ext === 'gif' && source.category === 'video') {
     const fps = opts.fps === 'original' ? '12' : opts.fps
     const width = dim(opts.width) ?? 480
@@ -293,8 +391,34 @@ export function buildArgs(
   if (opts.blur > 0) filters.push(`gblur=sigma=${opts.blur}`)
   if (opts.sharpen) filters.push('unsharp=5:5:1.0:5:5:0.0')
   if (opts.vignette) filters.push('vignette')
-  if (filters.length) args.push('-vf', filters.join(','))
   if (opts.stripMetadata) args.push('-map_metadata', '-1')
+  return finishVisualArgs(args, filters, opts, watermarkInput)
+}
+
+/**
+ * Emits the filter stage for video/image targets. Without a watermark it is a
+ * plain -vf chain; with one, the watermark PNG becomes a second input and the
+ * chain moves into -filter_complex ending in an overlay (drawtext is not
+ * available in ffmpeg.wasm, so text is pre-rendered to PNG via canvas).
+ */
+function finishVisualArgs(
+  args: string[],
+  filters: string[],
+  opts: ConvertOptions,
+  watermarkInput?: string | null
+): string[] {
+  if (watermarkInput && opts.watermarkText.trim()) {
+    // the extra input must precede every output option, else ffmpeg reads
+    // options like -q:v as input options for the watermark file
+    args.unshift('-i', watermarkInput)
+    const chain = filters.length ? filters.join(',') : 'null'
+    args.push(
+      '-filter_complex',
+      `[0:v]${chain}[base];[base][1:v]overlay=${WATERMARK_POS[opts.watermarkPosition]}`
+    )
+  } else if (filters.length) {
+    args.push('-vf', filters.join(','))
+  }
   return args
 }
 
@@ -317,7 +441,14 @@ const MIME: Record<string, string> = {
   gif: 'image/gif',
   bmp: 'image/bmp',
   tiff: 'image/tiff',
-  avif: 'image/avif'
+  avif: 'image/avif',
+  pdf: 'application/pdf',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  csv: 'text/csv',
+  txt: 'text/plain',
+  md: 'text/markdown',
+  html: 'text/html'
 }
 
 export function mimeFor(ext: string): string {
