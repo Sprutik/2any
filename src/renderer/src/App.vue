@@ -224,6 +224,31 @@ function clearAll(): void {
   resetCombined()
 }
 
+type DownloadResult = Extract<ConvertOutcome, { kind: 'download' }>
+
+/** Finished web-build results (per-file + combined); desktop saves to disk instead. */
+const downloadableResults = computed<DownloadResult[]>(() => {
+  const results = entries.value
+    .map((e) => e.result)
+    .filter((r): r is DownloadResult => r?.kind === 'download')
+  if (combined.result?.kind === 'download') results.push(combined.result)
+  return results
+})
+
+async function downloadAll(): Promise<void> {
+  for (const result of downloadableResults.value) {
+    const anchor = document.createElement('a')
+    anchor.href = result.url
+    anchor.download = result.filename
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    // give the browser a beat to register each download (it may ask once
+    // for the "download multiple files" permission)
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
+}
+
 const lastDirKey = (category: Category): string => `2any:last-output-dir:${category}`
 
 async function convertSection(section: Section): Promise<void> {
@@ -368,7 +393,17 @@ function prettySize(bytes: number): string {
 
     <div v-if="entries.length" class="toolbar">
       <span class="muted">{{ entries.length }} file{{ entries.length === 1 ? '' : 's' }}</span>
-      <button class="clear-btn" :disabled="busy" @click="clearAll">Clear all</button>
+      <div class="toolbar-actions">
+        <button
+          v-if="downloadableResults.length > 1"
+          class="download-all-btn"
+          :disabled="busy"
+          @click="downloadAll"
+        >
+          ⬇ Download all ({{ downloadableResults.length }})
+        </button>
+        <button class="clear-btn" :disabled="busy" @click="clearAll">Clear all</button>
+      </div>
     </div>
 
     <section v-for="section in sections" :key="section.category" class="section">
@@ -1018,6 +1053,33 @@ function prettySize(bytes: number): string {
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.download-all-btn {
+  background: transparent;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+
+.download-all-btn:hover:not(:disabled) {
+  opacity: 0.8;
+}
+
+.download-all-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .clear-btn {
