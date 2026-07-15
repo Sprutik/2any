@@ -1,0 +1,50 @@
+name: Build portable artifacts
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            args: --win portable
+            artifact: windows-portable
+            path: dist/*.exe
+          - os: ubuntu-latest
+            args: --linux AppImage
+            artifact: linux-portable
+            path: dist/*.AppImage
+          - os: macos-latest
+            args: --mac zip
+            artifact: mac-portable
+            path: dist/*.zip
+    runs-on: ${{ matrix.os }}
+    env:
+      # Skip code signing on CI (no certificates configured)
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm build
+
+      - run: pnpm exec electron-builder ${{ matrix.args }} --publish never
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.path }}

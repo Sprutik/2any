@@ -1,8 +1,24 @@
 import { ElectronAPI } from '@electron-toolkit/preload'
 
+export interface ConverterApi {
+  pathForFile(file: File): string
+  selectOutputDir(defaultDir?: string): Promise<string | null>
+  convert(req: {
+    inputPath?: string
+    inputBytes?: Uint8Array
+    inputExt?: string
+    outputDir: string
+    baseName: string
+    ext: string
+    args: string[]
+  }): Promise<{ ok: boolean; log: string; outputPath: string }>
+  onProgress(callback: (percent: number) => void): () => void
+}
+
 declare global {
   interface Window {
-    electron: ElectronAPI
-    api: unknown
+    /** Absent in the web build — presence means "running inside Electron". */
+    electron?: ElectronAPI
+    api?: ConverterApi
   }
 }
