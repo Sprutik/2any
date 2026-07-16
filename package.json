@@ -13,7 +13,7 @@
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
     "start": "electron-vite preview",
     "dev": "electron-vite dev --watch",
-    "dev:web": "vite --config vite.config.web.ts",
+    "dev:web": "vite --host --config vite.config.web.ts",
     "build": "npm run typecheck && electron-vite build",
     "build:web": "npm run typecheck:web && vite build --config vite.config.web.ts",
     "preview": "vite preview --config vite.config.web.ts --open",
