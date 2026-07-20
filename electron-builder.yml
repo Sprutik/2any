@@ -15,9 +15,7 @@ asarUnpack:
 win:
   executableName: 2any
   target:
-    - portable
-portable:
-  artifactName: ${name}-${version}-portable.${ext}
+    - nsis
 nsis:
   artifactName: ${name}-${version}-setup.${ext}
   shortcutName: ${productName}
@@ -46,7 +44,8 @@ appImage:
   artifactName: ${name}-${version}.${ext}
 npmRebuild: false
 publish:
-  provider: generic
-  url: https://example.com/auto-updates
+  provider: github
+  owner: Sprutik
+  repo: 2any
 electronDownload:
   mirror: https://npmmirror.com/mirrors/electron/

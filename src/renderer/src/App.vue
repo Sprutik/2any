@@ -77,6 +77,11 @@ onMounted(async () => {
   converter.value = await getConverter()
 })
 
+/** Web build: trigger the browser download as soon as each conversion finishes. */
+const AUTO_DOWNLOAD_KEY = '2any:auto-download'
+const autoDownload = ref(localStorage.getItem(AUTO_DOWNLOAD_KEY) === '1')
+watch(autoDownload, (value) => localStorage.setItem(AUTO_DOWNLOAD_KEY, value ? '1' : '0'))
+
 /** Combine all files of the Document section into one output. */
 const combineDocs = ref(false)
 const combined = reactive<{
@@ -235,14 +240,18 @@ const downloadableResults = computed<DownloadResult[]>(() => {
   return results
 })
 
+function triggerDownload(result: DownloadResult): void {
+  const anchor = document.createElement('a')
+  anchor.href = result.url
+  anchor.download = result.filename
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+}
+
 async function downloadAll(): Promise<void> {
   for (const result of downloadableResults.value) {
-    const anchor = document.createElement('a')
-    anchor.href = result.url
-    anchor.download = result.filename
-    document.body.appendChild(anchor)
-    anchor.click()
-    anchor.remove()
+    triggerDownload(result)
     // give the browser a beat to register each download (it may ask once
     // for the "download multiple files" permission)
     await new Promise((resolve) => setTimeout(resolve, 200))
@@ -281,6 +290,9 @@ async function convertSection(section: Section): Promise<void> {
         effectiveOptions
       )
       combined.status = 'done'
+      if (autoDownload.value && combined.result.kind === 'download') {
+        triggerDownload(combined.result)
+      }
     } catch (err) {
       combined.error = err instanceof Error ? err.message : String(err)
       combined.status = 'error'
@@ -305,6 +317,9 @@ async function convertSection(section: Section): Promise<void> {
         effectiveOptions
       )
       entry.status = 'done'
+      if (autoDownload.value && entry.result.kind === 'download') {
+        triggerDownload(entry.result)
+      }
     } catch (err) {
       entry.error = err instanceof Error ? err.message : String(err)
       entry.status = 'error'
@@ -394,6 +409,14 @@ function prettySize(bytes: number): string {
     <div v-if="entries.length" class="toolbar">
       <span class="muted">{{ entries.length }} file{{ entries.length === 1 ? '' : 's' }}</span>
       <div class="toolbar-actions">
+        <label
+          v-if="converter?.runtime === 'web'"
+          class="auto-download-check"
+          title="Start the browser download automatically as each file finishes converting"
+        >
+          <input v-model="autoDownload" type="checkbox" />
+          <span>Auto-download when done</span>
+        </label>
         <button
           v-if="downloadableResults.length > 1"
           class="download-all-btn"
@@ -1059,6 +1082,20 @@ function prettySize(bytes: number): string {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.auto-download-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.auto-download-check input {
+  accent-color: var(--accent);
 }
 
 .download-all-btn {

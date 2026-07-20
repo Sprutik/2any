@@ -1,6 +1,7 @@
 import { app, shell, BrowserWindow } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import { autoUpdater } from 'electron-updater'
 import icon from '../../resources/icon.png?asset'
 import { registerConverterIpc } from './converter'
 
@@ -53,6 +54,14 @@ app.whenReady().then(() => {
   registerConverterIpc()
 
   createWindow()
+
+  // Check GitHub Releases for a newer version, download it in the background,
+  // notify the user, and install it when the app quits.
+  if (!is.dev) {
+    autoUpdater.checkForUpdatesAndNotify().catch((error) => {
+      console.error('Update check failed:', error)
+    })
+  }
 
   app.on('activate', function () {
     // On macOS it's common to re-create a window in the app when the
